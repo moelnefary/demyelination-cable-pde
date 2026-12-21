@@ -1,0 +1,541 @@
+\documentclass[journal]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\usepackage{cite}
+\usepackage{url}
+\usepackage{array}
+\sisetup{detect-all, per-mode=symbol}
+\newcommand{\um}{\,\si{\micro\metre}}
+\newcommand{\us}{\,\si{\micro\second}}
+\newcommand{\cmy}{c_m^{\mathrm{my}}}
+\newcommand{\cbare}{c_m^{\mathrm{bare}}}
+\newcommand{\rmy}{r_m^{\mathrm{my}}}
+\newcommand{\rbare}{r_m^{\mathrm{bare}}}
+\newcommand{\leff}{\lambda_{\mathrm{eff}}}
+\newcommand{\thr}{\theta_{\mathrm{th}}}
+
+\begin{document}
+
+\title{Modeling Signal Propagation in Myelinated and Demyelinated Axons: Cable-Equation Analysis of Conduction Slowing and Failure in Multiple Sclerosis}
+
+\author{Abdallah~Saeed~Abdulhadi, Kareem~Fareed~Abdelrahman~Fahme, Ahmad~Muhammad~Ahmad~Abdulqader, Mohamed~Sayed~Abdulmajeed~Ahmed, Yassen~Mohamed~Ahmed~Abdelaziz, and~Mohamed~Elnefary%
+\thanks{The authors (team Myelinex) are with Biomedical Engineering, Cairo University, Giza, Egypt.}}
+
+\maketitle
+
+\begin{abstract}
+Multiple sclerosis (MS) damages the myelin sheath that insulates nerve fibres, slowing conduction and, in severe cases, blocking it. This work studies how the severity, length, and location of a demyelinated segment affect the propagation of a signal along an axon. The axon is described by the cable equation with piecewise parameters for myelinated internodes, nodes of Ranvier, and a demyelinated zone. The problem is solved analytically (separation of variables, a transfer-matrix steady state, and a piecewise eigenfunction expansion) and numerically by a vertex-centred finite-difference (FD) scheme in Python, with a re-implementation in Octave and an independent rebuild in NEURON~9.0.2. The FD solver converges at second order against the closed-form solutions, the Octave code reproduces it to all digits, and NEURON gives the same firing pattern with firing times within $2.8\us$. In a threshold relay of 19 nodes, mild myelin loss first slows conduction (span delay $+47\%$ at $s=0.05$) and then blocks it; the critical severity falls from 0.18 to 0.055 as the lesion grows from one to four internodes. These passive values are tied to the thin safety margin of the healthy relay and are best read as relative. Two sensitivity analyses qualify these numbers: with uniform sheath thinning instead of linear mixing of myelinated and bare membrane, the critical severity is far larger, and a single-hop test shows no exit/entrance asymmetry in a full passive cable. The study is completed by two extensions: parameter estimation from sparse noisy voltage samples, where a hard-constrained physics-informed neural network (PINN) solves the forward problem but stays near its initial guess, while a least-squares fit with the FD solver recovers the parameters to about 1\%, and a model with Frankenhaeuser--Huxley nodes that repeats the lesion study with real action potentials: the trends survive, but block then needs an almost bare lesion ($s_c\ge0.94$). Trends are compared with published models, and the clinical data are used only as context.
+\end{abstract}
+
+\begin{IEEEkeywords}
+cable equation, demyelination, multiple sclerosis, myelinated axon, conduction velocity, node of Ranvier, physics-informed neural network, Frankenhaeuser--Huxley
+\end{IEEEkeywords}
+
+\section{Introduction}
+Multiple sclerosis (MS) is a chronic disease in which the myelin sheath of axons in the central nervous system is damaged, disrupting the conduction of electrical signals \cite{yperman2022}. In clinical practice this appears, for example, as longer latencies of motor evoked potentials when the motor tracts are damaged \cite{yperman2022}. Interpreting such markers requires a mechanistic understanding of how local myelin loss changes axonal propagation \cite{naud2019}.
+
+Mathematically, an axon is a leaky cable. Its membrane potential obeys the cable equation, a linear partial differential equation with an axial-current (diffusion) term, a leak term, and a capacitive term \cite{gerstner2014}. When the active currents at the nodes of Ranvier are replaced by threshold-triggered sources, the internodes remain a linear cable and closed-form treatments become possible \cite{schmidt2019}. This makes the problem a direct application of separation of variables and Fourier series.
+
+Active-membrane simulations have examined demyelination for five decades \cite{koles1972,waxman1978,hines1991,stephanova2006a,stephanova2006b,stephanova2007}, and recent multicompartment models show how focal myelin loss changes the effective length constant and the conduction velocity in a branched pyramidal-neuron axon \cite{sengupta2025}, and how demyelination of fractions of the myelinated segments changes conduction and action-potential failure \cite{ibanez2024}. Among models published since 2024, a single-fibre model with Frankenhaeuser--Huxley nodes and one thinned internode finds that conduction is delayed only below about 10\% of the normal sheath thickness and blocks below about 1--2\% \cite{ye2025}; a diffusive cable with heterogeneous sheaths fails systematically at about 10\% myelin coverage \cite{talidou2025}; a double-cable model fitted to in vivo recordings after cuprizone demyelination provides internodal parameters \cite{jamann2025}; and whole-brain models of MS infer a lower conduction velocity from MEG \cite{sorrentino2024} or map lesion load onto tract delays \cite{mazzara2025}. None of them varies the severity, length and location of one lesion jointly or cross-checks independent solvers. The active multicompartment models are computationally expensive and offer little closed-form insight. This work therefore formulates a passive cable with piecewise parameters, solves it analytically where possible and numerically otherwise, verifies the results against independent implementations, and then relaxes the two main simplifications: the passive nodes (with Frankenhaeuser--Huxley membrane \cite{fh1964}) and the assumed parameters (with a PINN that estimates them from data).
+
+
+Section~\ref{sec:lit} reviews the literature, Section~\ref{sec:problem} defines the problem and states the hypotheses, Section~\ref{sec:method} describes the methodology and the software tools, Section~\ref{sec:results} presents the results, Section~\ref{sec:disc} compares the hypotheses with the literature, and Sections~\ref{sec:lim} and~\ref{sec:concl} give the limitations and the conclusions.
+
+\section{Literature Review}\label{sec:lit}
+\subsection{Cable Theory and Nodal Ion Currents}
+In unmyelinated axons the voltage-gated channels are spread along the whole length; the Hodgkin--Huxley cable has no closed-form solution, and a bistable reduction gives a travelling wave whose velocity scales with the square root of the radius \cite{gerstner2014}, a result that Schmidt and Kn\"osche also recover numerically \cite{schmidt2019}. For the node of Ranvier, Frankenhaeuser and Huxley \cite{fh1964} adapted the Hodgkin--Huxley formalism to voltage-clamp data from \emph{Xenopus laevis} and computed the action potential of a uniformly activated node (a membrane action potential), finding satisfactory agreement with recorded potentials. Doubling the membrane capacitance from 2 to $4\,\si{\micro\farad\per\centi\metre\squared}$ slowed the initial, nearly passive phase, left the peak almost unchanged (114.6 versus 113.9\,mV) and lowered the maximum rate of rise from 1904 to 1483\,V/s; halving the peak sodium permeability from $8\times10^{-3}$ to $4\times10^{-3}$\,cm/s lowered the peak to 106.6\,mV and the maximum rate of rise to 1264\,V/s \cite{fh1964}. The authors note that their treatment covers only normal fibres (their ``abnormal'' conditions are chemical, not demyelination) \cite{fh1964}. Their equations are used for the active extension in Section~\ref{sec:fhres}.
+
+\subsection{Saltatory Conduction}
+Myelinated axons concentrate sodium and potassium channels at the nodes, about 0.2\% of the axon length, while the sheath lowers the membrane capacitance and raises the transverse resistance by a factor of up to about 300 \cite{gerstner2014}. Current entering at one node spreads passively through the internode and depolarises the next node, and velocities of 70--80\,m/s are reached in some nerves \cite{gerstner2014}. A Kirchhoff model with bistable nodes predicts a maximum internodal length $L^*$ beyond which propagation fails; an approximation of the velocity derived for $L$ close to $L^*$ peaks at $L=L^*/2$ \cite{gerstner2014}. Because internode length grows with radius, the velocity of myelinated axons is proportional to the radius \cite{gerstner2014}. Insufficient depolarisation of the next node is also the mechanism invoked for block in demyelinated fibres \cite{shneider2016}, and it is the idea behind the threshold-based safety factor used here.
+
+\subsection{Analytical Treatment of the Cable Equation}
+Schmidt and Kn\"osche \cite{schmidt2019} replace the nodal currents by threshold-triggered current profiles (a spike-diffuse-spike model), so that the internodes remain a linear leaky cable and the response to many nodes follows by superposition. They solve for the depolarisation with the cable Green's function and obtain the velocity from an implicit threshold condition solved by Newton's method. The scheme is about three orders of magnitude faster than a detailed biophysical model and agrees well with it when its parameters are fitted to that model, with the largest discrepancies at short node and internode lengths \cite{schmidt2019}. It recovers the nearly linear dependence of velocity on diameter, shows that velocity is relatively insensitive to node and internode lengths over a wide range, and finds $v\propto(\ln(1/g))^{\alpha}$ with a fitted $\alpha\approx0.68$, stronger than the classical $\alpha=0.5$ \cite{schmidt2019}. Its myelin constants use the Goldman--Albus form with Tasaki's frog values. The authors list their own limitations: periodic myelination with constant $g$-ratio and diameter, and difficulty treating heterogeneity \cite{schmidt2019}.
+
+\subsection{Demyelination Models}
+Naud and Longtin \cite{naud2019} combine a Green's-function description of the internodes with a stochastic (escape-noise) threshold at the nodes to study how demyelinated segments change transmission probability, delay and spike-time jitter. They argue that the impedance mismatch caused by demyelination prevents propagation mostly when the action potential leaves a demyelinated region rather than when it enters one; in their framework this is a deterministic current-division effect at the source node (a prefactor $\gamma\approx\lambda_{i-1}/\lambda_i$), and they note that detailed simulations are needed to confirm it \cite{naud2019}. Mild demyelination can be largely offset by increased nodal excitability, and jitter broadens the compound action potential; the framework is aimed at weak, sporadic demyelination. The original text states the opposite direction for the resistance and capacitance changes; two published corrections \cite{naud2019corr,naud2020corr} fix this, so that demyelination lowers the transverse resistance of an internode and raises its capacitance, an assumption \cite{naud2019} takes from Rushton. The article web pages still show the uncorrected sentence, so the corrections must be cited explicitly.
+
+Sengupta \emph{et al.} \cite{sengupta2025} simulate focal myelin dystrophy and axon collateralisation in multicompartment NEURON models of a rhesus monkey dorsolateral prefrontal layer-3 pyramidal neuron. Myelin loss lowers the effective length constant and the conduction velocity together, and both depend strongly on the axoplasmic and membrane resistivity. In their double-primary-collateral model, complete demyelination near a distal branch point delayed conduction by more than 6\,ms over a 3\,mm path, and remyelination with shorter, thinner segments reduced this to under 0.5\,ms. Focal zones cover 20\% of consecutive myelinated segments, with diffuse 50\% and 100\% conditions in unbranched models \cite{sengupta2025}. Iba\~nez \emph{et al.} \cite{ibanez2024} apply demyelination and remyelination to randomly selected fractions of the myelinated segments of an unbranched axon, quantify velocity changes and failures, and show that failures, not delays, drive the working-memory deficit of a spiking network.
+
+Shneider and Pekker \cite{shneider2016} (an unrefereed preprint, whose simulation originates in earlier peer-reviewed work) study block in a toad myelinated axon with a Goldman--Albus transmission-line model and FH nodes. Thinning the sheath between nodes 12 and 22 (sheath diameter 9.225 instead of 15\,\si{\micro\metre}) blocked propagation completely, and raising the resting potential of the first post-lesion node by about 38\,mV, imposed by hand, restored it. A simpler charging model suggests that a single insulated node could block conduction \cite{shneider2016}.
+
+Chaubey and Goodwin \cite{chaubey2016} represent each nodal chamber by a linear transfer function identified in MATLAB from Hodgkin--Huxley responses and the myelin by a delay block; the velocity rises with the number of nodes at fixed fibre length with diminishing returns. Although the title addresses demyelination, they leave its effect to future work \cite{chaubey2016}.
+
+\subsection{Summary and Gap}
+Active-membrane models have examined how the severity of myelin loss, the number and position of demyelinated internodes and the safety factor affect conduction \cite{koles1972,waxman1978,hines1991,stephanova2006a,stephanova2006b,stephanova2007}; Koles and Rasminsky found that conduction continued until the myelin was uniformly thinned to less than 2.7\% of normal \cite{koles1972}. To our knowledge, and within the sources reviewed (including a survey of 2024--2026 work, whose closest neighbours are \cite{ye2025,sengupta2025,talidou2025}), no study has varied lesion severity, length and location jointly in a deterministic passive piecewise cable, related them to the effective length constant, a threshold-crossing delay and a passive safety-factor proxy, and cross-validated analytical, finite-difference and independent simulation solutions on the same problem. Because our lesion is passive (inexcitable), its thresholds are not directly comparable with those of active models; we use it to isolate the passive contribution to slowing and block, and Section~\ref{sec:fhres} checks the main trends with active nodes. The work overlaps with \cite{naud2019} in studying delay and transmission across demyelinated internodes, and differs in its deterministic full-cable formulation and in varying lesion length; it also performs the single-hop test that \cite{naud2019} asks for (Section~\ref{sec:hop}).
+
+\section{Problem Definition}\label{sec:problem}
+\subsection{Geometry and Governing Equations}\label{sec:geom}
+Let $\Omega=(0,L)$ denote an axon of length $L$, with $x$ the distance along its axis, and let $u(x,t)=V(x,t)-V_{\mathrm{rest}}$. The axon is a one-dimensional cable with per-unit-length membrane capacitance $c_m(x)$, membrane resistance $r_m(x)$, and axial resistance $r_a(x)$:
+\begin{equation}
+c_m(x)\frac{\partial u}{\partial t}=\frac{\partial}{\partial x}\!\left(\frac{1}{r_a(x)}\frac{\partial u}{\partial x}\right)-\frac{u}{r_m(x)}+i_s(x,t),
+\label{eq:cable}
+\end{equation}
+where $i_s$ is the injected current per unit length. The length and time constants are
+\begin{equation}
+\lambda(x)=\sqrt{r_m(x)/r_a(x)},\qquad \tau(x)=r_m(x)\,c_m(x).
+\label{eq:lt}
+\end{equation}
+The axon is divided into myelinated internodes (large $r_m$, small $c_m$) and nodes of Ranvier (small $r_m$). A demyelinated zone $\Omega_d=(x_d,x_d+\ell_d)$ of length $\ell_d$ and severity $s\in[0,1]$ is represented, as a modelling choice of this work, by mixing myelinated and bare-axon properties linearly:
+\begin{equation}
+r_m^{d}=(1-s)\,\rmy+s\,\rbare,\qquad c_m^{d}=(1-s)\,\cmy+s\,\cbare,
+\label{eq:lesion}
+\end{equation}
+with $r_a$ unchanged. Read literally, \eqref{eq:lesion} describes a lesion in which a fraction $s$ of the internodal membrane is bare and the rest intact; it is not a uniform thinning of the sheath (Section~\ref{sec:thin} treats that case). Like \cite{naud2019}, we use a severity between 0 (intact) and 1 (bare); unlike \cite{naud2019}, which interpolates $\lambda$ linearly at fixed $\tau$, we interpolate $r_m$ and $c_m$. The direction of the change (lower transverse resistance, higher capacitance) agrees with experiment \cite{rasminsky1972} and with \cite{naud2019} as corrected in \cite{naud2019corr,naud2020corr}. The boundary and initial conditions are sealed ends and rest,
+\begin{equation}
+\frac{\partial u}{\partial x}(0,t)=\frac{\partial u}{\partial x}(L,t)=0,\qquad u(x,0)=0,
+\label{eq:bc}
+\end{equation}
+together with continuity of $u$ and of the axial current $r_a^{-1}u_x$ at every interface. During current injection at $x=0$ the condition there becomes the flux condition $u_x(0,t)=-r_a\,i(t)$. The passive model does not generate an action potential by itself; conduction failure is defined through a threshold (Section~\ref{sec:qoi}), and an active ionic model of the nodes is treated as an extension (Section~\ref{sec:fhres}).
+
+\subsection{Quantities of Interest}\label{sec:qoi}
+Let $x_n$ denote the $n$-th node and $\thr$ a firing threshold. The problem is to determine how $s$, $\ell_d$ and $x_d$ change:
+\begin{itemize}
+\item the effective length constant $\leff$ of the first lesioned internode, from the steady-state attenuation of $u$;
+\item the firing time $t_n$ (first time $u(x_n,t)$ reaches $\thr$; $t_n=\infty$ if never), the span delay $t_{j+m}-t_j$ across the lesion and the apparent velocity $\mathrm{CV}=(x_{j+m}-x_j)/(t_{j+m}-t_j)$. In the passive model this CV is a proxy for propagation speed, not an action-potential velocity;
+\item the safety factor $\mathrm{SF}_n=\max_t u(x_n,t)/\thr$, with failure when $\mathrm{SF}_n<1$. This is a passive peak-voltage proxy, not the classical current-ratio safety factor of active fibres, so only its change relative to the healthy chain is meaningful.
+\end{itemize}
+Accuracy is measured by the relative $L^2$ error between the analytical, FD and independent solutions, and by grid-convergence rates. For the PINN, the parameter error is reported against $N_d$ and the noise level.
+
+\subsection{Hypotheses}\label{sec:hyp}
+The study tests five hypotheses, which are judged against the results and the literature in Section~\ref{sec:disc}:
+\begin{itemize}
+\item H1: demyelination lowers $r_m$ and raises $c_m$ of the lesion (built into \eqref{eq:lesion}); how much it matters depends on the lesion model.
+\item H2: conduction slows before it blocks, and the first failure occurs distal to the lesion.
+\item H3: the critical severity falls as the lesion gets longer.
+\item H4: the safety factor and the delay respond to mild myelin loss earlier than $\leff$.
+\item H5: thicker axons are more vulnerable to the same relative loss.
+\end{itemize}
+
+\section{Methodology}\label{sec:method}
+\subsection{Solution Strategy}\label{sec:strategy}
+\emph{1) Analytical.} For a uniform sealed cable, separation of variables gives $u=\sum_{n\ge0}a_n(t)\cos(n\pi x/L)$ with decay rates $(1+\lambda^2(n\pi/L)^2)/\tau$. For a finite sealed cable with a constant current $I_0$ injected at $x=0$,
+\begin{equation}
+u(x)=I_0 r_a\lambda\,\frac{\cosh\!\big((L-x)/\lambda\big)}{\sinh(L/\lambda)}.
+\label{eq:steady}
+\end{equation}
+For piecewise parameters, a transfer matrix (steady state) and piecewise eigenfunctions (transient) are matched at the interfaces. The analytical part is restricted to one to three segments; longer cables are handled numerically.
+\emph{2) Numerical.} A finite-difference solver in Python, repeated in Octave, is checked first on the steady state of a uniform sealed cable, for which \eqref{eq:steady} is exact, with a grid-convergence study.
+\emph{3) Independent verification.} The relay chain is rebuilt in NEURON~9.0.2 \cite{hines2006}.
+\emph{4) Parameter study.} Sweeps over $s$, $\ell_d$, $x_d$, axon diameter, $r_m$ and $r_a$, plus two sensitivity analyses of the modelling choices (lesion model and single-hop asymmetry).
+\emph{5) Extensions.} PINN parameter estimation and active Frankenhaeuser--Huxley (FH) nodes.
+\emph{6) Literature comparison.} Trend directions are compared with published results (Section~\ref{sec:disc}).
+
+\subsection{Model Parameters}
+The cable parameters (Table~\ref{tab:params}) follow Schmidt and Kn\"osche \cite{schmidt2019}. For an axon (inner) diameter $d$ and $g$-ratio $g$: $\cmy=k_1/\ln(1/g)$, $\rmy=k_2\ln(1/g)$, $r_a=4\rho_{ax}/(\pi d^2)$ with $k_1=3.6$\,pF/cm, $k_2=130\,\si{\mega\ohm}$\,cm (Goldman--Albus form with Tasaki's frog values, as used in \cite{schmidt2019}) and $\rho_{ax}=110\,\Omega$\,cm. With $d=1\um$ and $g=0.6$ the fibre diameter is $1.67\um$. The bare (node) membrane is back-calculated from the node constants $\tau_n=33\us$ and $\lambda_n=38.9\sqrt{d/\si{\micro\metre}}\um$ of \cite{schmidt2019}: $\rbare=\lambda_n^2r_a$, $\cbare=\tau_n/\rbare$. (The specific node values of \cite{schmidt2019}, $R_n=33\,\Omega\,\mathrm{cm}^2$ and $C_n=1\,\si{\micro\farad\per\centi\metre\squared}$, would give $\lambda_n$ smaller by $\sqrt2$; we follow its tabulated $\lambda_n$ and $\tau_n$.) Since $\lambda_n\propto\sqrt d$ and $r_a\propto d^{-2}$, $\rbare\propto d^{-1}$ and $\cbare\propto d$, while $\cmy$ is independent of $d$ at fixed $g$. Internode length is $100d$ and node length $1\um$. The threshold $\thr=20$\,mV above rest is the value calibrated in \cite{naud2019} for its soft threshold (\cite{schmidt2019} uses 15\,mV); it is a borrowed convention. The stimulus and the stereotyped current of every node that fires is a Hann pulse $I(t)=I_p\sin^2(\pi t/T_p)$, $0\le t\le T_p$, with $T_p=0.1$\,ms (a typical threshold-pulse duration, close to the 0.12\,ms stimulus of \cite{fh1964}) and $I_p=50\,\mathrm{pA}/\si{\micro\metre\squared}\cdot\pi d\cdot1\um=157$\,pA, the peak nodal current density of \cite{schmidt2019} on the node area. Pulse shape and duration are modelling choices.
+
+\begin{table}[t]
+\centering
+\caption{Parameters ($d=1\,\si{\micro\metre}$, $g=0.6$).}
+\label{tab:params}
+\begin{tabular}{@{}lccl@{}}
+\toprule
+Quantity & Internode & Bare / node & Source\\
+\midrule
+$c_m$ (pF/cm) & 7.05 & 156 & \cite{schmidt2019} (node: from $\lambda_n,\tau_n$)\\
+$r_m$ (M$\Omega$\,cm) & 66.4 & 0.212 & \cite{schmidt2019} (node: from $\lambda_n,\tau_n$)\\
+$\lambda$ (\si{\micro\metre}) & 689 & 38.9 & \cite{schmidt2019}\\
+$\tau$ & 0.468\,ms & 33\,\si{\micro\second} & \cite{schmidt2019}\\
+length (\si{\micro\metre}) & 100 & 1 & \cite{schmidt2019}\\
+\midrule
+$r_a$ (G$\Omega$/cm) & \multicolumn{2}{c}{14.0} & \cite{schmidt2019}\\
+$\thr$ & \multicolumn{2}{c}{20\,mV above rest} & \cite{naud2019}\\
+$I_p$ & \multicolumn{2}{c}{157\,pA} & \cite{schmidt2019}\\
+$T_p$ & \multicolumn{2}{c}{0.1\,ms} & this work (cf.\ \cite{fh1964})\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Analytical Solutions}
+\emph{Uniform sealed cable, steady state.} With $\lambda^2u''=u$, $u'(0)=-r_aI_0$, $u'(L)=0$, the solution is $u=A\cosh((L-x)/\lambda)$ with $A=I_0r_a\lambda/\sinh(L/\lambda)$, i.e.\ \eqref{eq:steady}; the semi-infinite and infinite limits are $I_0r_a\lambda e^{-x/\lambda}$ and $\tfrac12I_0r_a\lambda e^{-|x|/\lambda}$ (standard cable results; \cite{gerstner2014} gives the infinite-cable Green's function and the sealed end by mirror charges).
+
+\emph{Uniform cable, transient.} Writing $u=\sum_{n\ge0}a_n(t)\cos(n\pi x/L)$ and projecting \eqref{eq:cable} with the injection as a flux condition gives $\dot a_n+\gamma_na_n=\epsilon_nI(t)/(Lc_m)$, $\gamma_n=(1+\lambda^2(n\pi/L)^2)/\tau$, $\epsilon_0=1$, $\epsilon_{n\ge1}=2$. For the Hann pulse, with $\omega=2\pi/T_p$ and $t\le T_p$,
+\begin{equation}
+a_n=\frac{\epsilon_nI_p}{2Lc_m}\left[\frac{1-e^{-\gamma_nt}}{\gamma_n}-\frac{\gamma_n\cos\omega t+\omega\sin\omega t-\gamma_ne^{-\gamma_nt}}{\gamma_n^2+\omega^2}\right],
+\label{eq:an}
+\end{equation}
+and $a_n(t)=a_n(T_p)e^{-\gamma_n(t-T_p)}$ for $t>T_p$.
+
+\emph{Piecewise cable (1--3 segments).} In segment $j$ (length $\ell_j$, $\lambda_j$) the steady state satisfies $u''=u/\lambda_j^2$. Since $r_a$ is the same everywhere, $u$ and $u'$ are continuous, and $(u,u')$ is propagated from the sealed end ($u'=0$) towards $x=0$ with the transfer matrix
+\begin{equation*}
+T_j=\begin{pmatrix}\cosh(\ell_j/\lambda_j)&-\lambda_j\sinh(\ell_j/\lambda_j)\\-\sinh(\ell_j/\lambda_j)/\lambda_j&\cosh(\ell_j/\lambda_j)\end{pmatrix};
+\end{equation*}
+the overall scale is fixed by $u'(0)=-r_aI_0$. For the transient, the eigenproblem $-\phi''/r_a+\phi/r_m=\mu c_m\phi$ is solved segment by segment (trigonometric where $\mu c_{m,j}>1/r_{m,j}$, hyperbolic otherwise) with continuity of $\phi$, $\phi'$ and $\phi'(0)=\phi'(L)=0$. The eigenvalues are the roots of $\phi'(L;\mu)=0$ (bracketed by a sign scan and refined with Brent's method), the eigenfunctions are orthogonal with weight $c_m(x)$, and
+\begin{equation}
+\begin{gathered}
+u=\sum_n\phi_n(x)b_n(t),\qquad N_n=\int_0^L c_m\phi_n^2\,dx,\\
+\dot b_n+\mu_nb_n=\phi_n(0)I(t)/N_n,
+\end{gathered}
+\label{eq:eig}
+\end{equation}
+where $b_n$ has the closed form \eqref{eq:an} with $\gamma_n\to\mu_n$. The norms $N_n$ are integrated exactly segment by segment (products of $\cos/\sin$ or $\cosh/\sinh$); numerical quadrature of $\phi_n^2$ was found to be the dominant error of the expansion. The expansion uses 400 modes; it converges slowly at the injection point (slow, $O(1/n)$ convergence at a point source), so piecewise comparisons use $x\ge300\um$. The one-dimensional cable approximation is used throughout, because the axon diameter is far smaller than $\lambda$.
+
+\subsection{Numerical Solution}
+\emph{Finite differences.} The grid is vertex-centred: vertex $i$ of a grid with step $h$ carries the capacitance $C_i$ and leak $G_i$ of the two half cells around it (properties taken from the segment containing each cell; interfaces lie on vertices, half cells at the ends):
+\begin{equation}
+C_i\dot u_i=\frac{1}{r_ah}(u_{i-1}-2u_i+u_{i+1})-G_iu_i+b_i,
+\label{eq:fd}
+\end{equation}
+where $b_i$ is the current injected at vertex $i$ (the pulse of a firing node, zero elsewhere); at an end vertex this is equivalent to the ghost-node condition $u_{-1}=u_1+2hr_aI$ for the injected current. Time stepping is Crank--Nicolson with Rannacher start-up \cite{rannacher1984} (four backward-Euler steps at pulse onset and offset, which removes the oscillations caused by the non-smooth forcing) and a pre-factorised sparse LU. The scheme is implemented in Python (NumPy/SciPy, \texttt{myelinex\_core.py}) and, as a line-by-line re-implementation that checks the code but not the discretisation, in Octave (\texttt{cable\_fd\_check.m}).
+
+\emph{Threshold relay.} Following \cite{schmidt2019}, nodes are threshold-triggered sources: when $u(x_n)$ first reaches $\thr$ (linear interpolation within the step), node $n$ injects the same pulse once, starting at the first time step at or after its crossing. The cable is linear, so the response of all nodes is the superposition of single-node pulse responses computed with the solver above. The chain has 19 nodes numbered 0--18 (pitch 101\um); node 0 fires at $t=0$; internode $k$ lies between nodes $k$ and $k+1$; a lesion $(j,m)$ covers internodes $j,\dots,j+m-1$, so the entrance node is $j$ and the exit node $j+m$ (default $j=8$). In the notation of Section~\ref{sec:geom}, $x_d$ is the right edge of node $j$ and $\ell_d$ spans $m$ internodes (about $101m\um$); the $m-1$ nodes inside a longer lesion keep their nodal membrane. Sources and recordings are at the node-centre vertex. The relay uses $h=0.5\um$, $\Delta t=0.5\us$ and a 1\,ms window; nodes are tested sequentially from $n=1$, and the first failed node is the smallest $n$ with $t_n=\infty$. The safety factor $\mathrm{SF}_n=\max_t[\sum_{i<n}R_{n,i}(t-t_i)]/\thr$ is the drive of node $n$ from its fired upstream nodes, where $R_{n,i}$ is the voltage at node $n$ produced by a pulse fired at node $i$. $\leff$ follows \cite{sengupta2025}: a steady current is injected at the centre of internode $j$ in the full chain and $\ln u$ is fitted linearly over half the internode.
+
+\subsection{Benchmarks and Inverse Problem}\label{sec:inverse}
+Model parameters are taken from the literature, and no patient data are used to calibrate the model. Published simulations \cite{schmidt2019,sengupta2025,shneider2016} serve as a qualitative benchmark: velocity rises with fibre diameter and myelin thickness, myelin loss lowers the effective length constant and the velocity together, both depend on the axoplasmic and membrane resistivity, and a lesion blocks conduction when the depolarisation reaching the next node falls below threshold. The passive model is expected to reproduce the direction of these effects, not the absolute values of active models. Clinical motor evoked potentials \cite{yperman2022} measure whole cortex-to-muscle pathways (including peripheral and neuromuscular delays), not single-axon conduction or the fraction of myelin lost; they are used only as context and not to fit $s$ or to claim validation.
+
+For the inverse problem, a sparse, noisy set $\{(x_i,t_i,\tilde u_i)\}_{i=1}^{N_d}$ is generated from the verified FD solution. A network $u_\theta(x,t)$ with unknown physical parameters $p=(r_m,r_a,c_m)$ is trained to minimise
+\begin{equation}
+\mathcal L(\theta,p)=w_d\mathcal L_{\mathrm{data}}+w_r\mathcal L_{\mathrm{PDE}}+w_b\mathcal L_{\mathrm{BC}}+w_i\mathcal L_{\mathrm{IC}},
+\label{eq:pinn}
+\end{equation}
+where $\mathcal L_{\mathrm{data}}$ is the misfit to the samples, $\mathcal L_{\mathrm{PDE}}$ the residual of \eqref{eq:cable} at collocation points, and $\mathcal L_{\mathrm{BC}}$, $\mathcal L_{\mathrm{IC}}$ enforce \eqref{eq:bc}. Identifiability of $p$ from voltage alone is tested explicitly (Section~\ref{sec:pinnres}).
+
+The inverse problem is solved for the uniform myelinated cable ($L=1$\,mm, $T=1$\,ms, Hann pulse at $x=0$) with $N_d$ samples of the verified FD solution plus Gaussian noise of standard deviation $\sigma\max|u|$ (\texttt{pinn.py}, PyTorch). In internal units \eqref{eq:cable} reads $c\,u_t=a\,u_{xx}-g\,u$; the unknowns are learned as $\log D$, $\log k$, $\log a$ with $D=a/c=\lambda^2/\tau$ and $k=g/c=1/\tau$. With soft boundary and initial penalties as in \eqref{eq:pinn} \cite{raissi2019}, even the forward problem converged too slowly (37\% field error after 4000 iterations), because the source enters only through the flux condition. The network was therefore built to satisfy them exactly \cite{lagaris1998}: with $\hat x=x/L$, $\hat t=t/T$,
+\begin{equation*}
+u=q\,\frac{I(t)}{I_p}\,\ell_0 e^{-\hat x/\ell_0}+\hat t\,\mathcal N\big(\hat x^2(3-2\hat x),\hat t\big),\qquad q=\frac{I_pL}{aU_0},
+\end{equation*}
+($\ell_0=0.1$; $U_0$ is the peak of the FD solution, used as the voltage scale), whose first term carries the injected flux while the second has zero flux at both ends and vanishes at $t=0$; then $\mathcal L_{\mathrm{BC}}=\mathcal L_{\mathrm{IC}}=0$ identically and the loss is $\mathcal L_{\mathrm{data}}+\mathcal L_{\mathrm{PDE}}$ (3000 collocation points, Adam, physical parameters frozen for the first third of the 3000 iterations). With the true parameters this network solves the forward problem to 0.9\% without data. With the stimulus current known, $D$, $k$ and $a$ (hence $r_m$, $r_a$, $c_m$) are identifiable in principle; with its amplitude unknown, only $\lambda$ and $\tau$ are.
+
+\subsection{Active Frankenhaeuser--Huxley Nodes}\label{sec:fhmethod}
+The threshold relay is replaced by the FH membrane of \cite{fh1964} at every node (\texttt{active\_nodes.py}): sodium, potassium and non-specific currents in Goldman--Hodgkin--Katz form with gates $m,h,n,p$, a linear leak, $C_m=2\,\si{\micro\farad\per\centi\metre\squared}$, $V$ measured from rest ($E_r=-70$\,mV), and the constants of \cite{fh1964}. Reference~\cite{fh1964} does not state the temperature in $RT/F$; 20\,$^\circ$C is assumed (the temperature of its recorded potentials), with no $Q_{10}$. The internodes and the lesion stay passive, as in \cite{shneider2016}. The same vertex-centred cable is advanced with an implicit--explicit scheme (Crank--Nicolson for the cable, ionic current at the old time level, exponential-Euler gates), $h=0.5\um$, $\Delta t=0.5\us$. Node 0 is driven by a 500\,pA Hann pulse (the 157\,pA pulse of the passive relay depolarises it only to 25\,mV), and a node fires when its centre crosses $+50$\,mV upwards.
+
+\subsection{Software Tools}\label{sec:tools}
+The model, the analytic references, the relay, the FH extension, the least-squares fit and all figures use Python~3.13 with NumPy~2.2, SciPy~1.15 (sparse LU, Brent root finding, trust-region least squares) and Matplotlib~3.10 (\texttt{myelinex\_core.py}, \texttt{results\_notebook.ipynb}, \texttt{active\_nodes.py}, \texttt{fd\_fit.py}, \texttt{jamann\_sc.py}). The FD scheme is re-implemented in GNU Octave~9.2 (\texttt{cable\_fd\_check.m}), the relay is rebuilt in NEURON~9.0.2 under Python~3.12 in a Docker container (\texttt{neuron\_check.py}), and the PINN uses PyTorch~2.15 on the CPU (\texttt{pinn.py}). The report is typeset with \LaTeX\ (IEEEtran).
+
+\section{Results}\label{sec:results}
+\subsection{Verification}\label{sec:verif}
+Table~\ref{tab:conv} and Fig.~\ref{fig:uniform} show second-order convergence of the steady state for the myelinated cable ($\lambda=689\um$) and for $s=0.5$ ($\lambda=488\um$), $L=5$\,mm; the Octave code gives identical errors. For the uniform transient the cosine series (800 terms) and FD agree to $1.4\times10^{-5}$, $1.2\times10^{-5}$ and $5.4\times10^{-6}$ (relative $L^2$) at $x=100$, 300, $600\um$. For the healthy--lesion--healthy cable (500/200/500\um, Table~\ref{tab:three}, Fig.~\ref{fig:three}) the transfer-matrix and eigenfunction solutions agree with FD; the Octave transient peaks at the five probes ($x=0$, 300, 500, 700, $900\um$, $s=0.99$) are 44.65, 13.96, 2.673, 0.2374 and 0.1805\,mV, identical to the Python values.
+
+\begin{table}[t]
+\centering
+\caption{Grid convergence of the FD steady state (relative $L^2$ error and observed order). Python and Octave agree to all digits shown.}
+\label{tab:conv}
+\begin{tabular}{@{}rcccc@{}}
+\toprule
+$N$ & $\lambda=689\,\si{\micro\metre}$ & order & $\lambda=488\,\si{\micro\metre}$ & order\\
+\midrule
+25 & $9.27\times10^{-3}$ & -- & $1.85\times10^{-2}$ & --\\
+50 & $2.29\times10^{-3}$ & 2.02 & $4.59\times10^{-3}$ & 2.01\\
+100 & $5.67\times10^{-4}$ & 2.01 & $1.14\times10^{-3}$ & 2.02\\
+200 & $1.41\times10^{-4}$ & 2.01 & $2.82\times10^{-4}$ & 2.01\\
+400 & $3.51\times10^{-5}$ & 2.00 & $7.01\times10^{-5}$ & 2.01\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Three-segment cable (500/200/500\,\si{\micro\metre}): analytic vs.\ FD ($h=1\,\si{\micro\metre}$, $\Delta t=0.5\,\si{\micro\second}$). Transient: max over the probes $x\ge300\,\si{\micro\metre}$ of the relative $L^2$ error of the 400-mode expansion.}
+\label{tab:three}
+\footnotesize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}cccccc@{}}
+\toprule
+$s$ & $\lambda_d$ (\si{\micro\metre}) & steady rel.\ $L^2$ & transient (max) & \multicolumn{2}{c}{peak at 300\,\si{\micro\metre} (mV)}\\
+ & & & & eigen & FD\\
+\midrule
+0.05 & 671 & $1.98\times10^{-7}$ & $5.3\times10^{-5}$ & 15.00 & 15.00\\
+0.5 & 488 & $2.47\times10^{-7}$ & $6.0\times10^{-5}$ & 14.21 & 14.21\\
+0.99 & 79 & $3.58\times10^{-6}$ & $2.7\times10^{-4}$ & 13.96 & 13.96\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\emph{Independent tool.} The chain was rebuilt in NEURON~9.0.2 (\texttt{neuron\_check.py}; passive sections with $R_a=r_a\pi d^2/4$, $\bar g_{\mathrm{pas}}=1/(r_m\pi d)$, segments of $0.5\um$, second-order integration, $\Delta t=0.5\us$, the Hann pulse played into an \texttt{IClamp}). Table~\ref{tab:neuron} compares the response at nodes 7--10 to a pulse fired at node 8, and the firing times of the full relay. NEURON places its compartments at segment centres while \eqref{eq:fd} places them on vertices, so the two discretisations differ at $O(h^2)$; the pulse errors (up to $7\times10^{-4}$ in the lesioned chains) are larger than the values printed in the semi-final draft, but the relay is unaffected: the same nodes fire and the firing times agree to within $2.8\us$. Refining the relay grid to $h=0.25\um$ changes $t_{10}$ ($s=0.05$, $m=2$) by less than $0.01\us$, so the relay is converged in space. Refining the time step ($\Delta t=1$, 0.5, 0.25 and 0.125\us) changes $t_{10}$ as 410.4, 406.3, 405.6 and 405.2\us; the last differences (0.72 and 0.41\us) roughly halve, i.e.\ first-order convergence in $\Delta t$. The first-order term comes from starting each pulse at the first time step at or after the threshold crossing; at the $\Delta t=0.5\us$ used it delays $t_{10}$ by about 1.5\us\ (0.4\%) and does not change which nodes fire. (The second-order convergence of Table~\ref{tab:conv} refers to the field solver itself.)
+
+\begin{table}[t]
+\centering
+\caption{FD vs.\ NEURON 9.0.2. Pulse error: relative $L^2$ at nodes 7--10 (max) for a pulse at node 8.}
+\label{tab:neuron}
+\footnotesize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Case & pulse rel.\ $L^2$ & max $|\Delta t_n|$ (\si{\micro\second}) & fired FD/NEURON\\
+\midrule
+healthy & $9.4\times10^{-5}$ & 1.7 & 19/19\\
+$s=0.05$, $m=2$ & $3.8\times10^{-4}$ & 2.2 & 19/19\\
+$s=0.1$, $m=2$ & $6.7\times10^{-4}$ & 2.8 & 10/10\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig1_uniform.png}
+\caption{Uniform cable: analytic profiles vs.\ FD and grid convergence (Python and Octave).}
+\label{fig:uniform}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig2_three_segment.png}
+\caption{Three-segment cable, $s=0.99$: steady state and pulse response (transfer matrix, eigenfunction expansion and FD).}
+\label{fig:three}
+\end{figure}
+
+\subsection{Parameter Study}\label{sec:param}
+\emph{Healthy reference.} The relay propagates along the whole chain; between nodes 8 and 10 the delay is $57.8\us$ ($\mathrm{CV}=3.49$\,m/s, a proxy), and $\mathrm{SF}_n$ rises from 1.1 at node 1 to about 1.5 in the middle of the chain. This healthy margin is thin (halving $r_m$ or $r_a$ in the whole axon already stops propagation, Table~\ref{tab:diam}), so the passive critical severities below are tied to this operating point and are best read relative to each other and to the active values of Section~\ref{sec:fhres}. For comparison, Hursh's empirical rule gives about 6\,m/s per \si{\micro\metre} of fibre diameter in peripheral nerve \cite{hursh1939}, i.e.\ about 10\,m/s for our $1.67\um$ fibre; small central fibres are slower, and the spike-diffuse-spike proxy is not a Hodgkin--Huxley velocity.
+
+\emph{Severity.} Table~\ref{tab:sev} and Fig.~\ref{fig:relay} give the lesion over two internodes ($m=2$, $j=8$). Mild loss slows conduction (span delay $+17\%$ at $s=0.02$ and $+47\%$ at $s=0.05$) and then blocks it: for $s=0.1$ node 10 (the exit node) fails ($\mathrm{SF}_{10}=0.99$), for $s=0.2$ the failure moves inside the lesion (node 9, $\mathrm{SF}_9=0.80$), for $0.3\le s\le0.9$ to the entrance node 8, and for $s=1$ to node 7, before the lesion ($\mathrm{SF}_7=0.997$). In this parameterisation block is caused mainly by the extra capacitance of the lesion (\eqref{eq:lesion} raises $c_m$ by a factor of 11 at $s=0.5$ and 22 at $s=1$): the nodes next to it must charge a much larger capacitance with the same current. Changing only the capacitance of the lesion (keeping $r_m^d=\rmy$) gives almost the same critical severity as the full model (0.19, 0.098 and 0.056 for $m=1$, 2 and 4), whereas changing only its leak (keeping $c_m^d=\cmy$) needs $s_c\approx0.94$, 0.88 and 0.80. $\leff$ of the first lesioned internode hardly changes up to $s\approx0.3$ (it is set mostly by the neighbouring node shunts, since $100\um\ll\lambda$) and collapses only for $s\ge0.9$. The slowing window before block is narrow: real demyelinated fibres slow by more than an order of magnitude before blocking \cite{rasminsky1972}, which an inexcitable lesion with linear mixing cannot reproduce (see Sections~\ref{sec:thin} and~\ref{sec:fhres}).
+
+\begin{table*}[t]
+\centering
+\caption{Severity sweep ($m=2$, lesion over internodes 8--9). $\lambda_d=\sqrt{r_m^d/r_a}$ is the local length constant of the lesion; SF$_8$ and SF$_{10}$ are the safety factors at the entrance and exit nodes; span delay and CV between nodes 8 and 10.}
+\label{tab:sev}
+\begin{tabular}{@{}cccccccc@{}}
+\toprule
+$s$ & $\lambda_d$ (\si{\micro\metre}) & $\leff$ (\si{\micro\metre}) & SF$_8$ & SF$_{10}$ & span delay (\si{\micro\second}) & CV$_{\mathrm{span}}$ (m/s) & first failed node\\
+\midrule
+0 & 689 & 325 & 1.47 & 1.50 & 57.8 & 3.49 & none\\
+0.02 & 682 & 325 & 1.40 & 1.37 & 67.7 & 2.99 & none\\
+0.05 & 671 & 325 & 1.31 & 1.20 & 85.0 & 2.38 & none\\
+0.1 & 653 & 323 & 1.19 & 0.99 & -- & -- & 10\\
+0.2 & 616 & 321 & 1.03 & 0.54 & -- & -- & 9\\
+0.3 & 577 & 317 & 0.92 & 0.32 & -- & -- & 8\\
+0.5 & 488 & 307 & 0.79 & 0.24 & -- & -- & 8\\
+0.9 & 221 & 218 & 0.62 & 0.13 & -- & -- & 8\\
+1 & 39 & 39 & 0.26 & 0.00 & -- & -- & 7\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig3_relay.png}
+\caption{Relay firing times and safety factors for a two-internode lesion.}
+\label{fig:relay}
+\end{figure}
+
+\emph{Length and location.} The critical severity $s_c$ (smallest $s$ at which any node fails; bisection on $[0,1]$, bracket width $1/1024$) falls as the lesion gets longer (Table~\ref{tab:sc}, Fig.~\ref{fig:len}). Location matters mainly through the number of upstream nodes that have already fired: for $s=0.1$, $m=2$ a lesion starting at internode 3 blocks at its own entrance, one at internode 8 after the lesion, and one at internode 11 propagates (Table~\ref{tab:loc}). Much of this is an effect of the finite chain: a lesion at $j=3$ or 5 sits where the healthy SF is still rising from node 1, and the sealed far end raises SF towards node 18. The critical severity was not computed as a function of $j$, so the location result is qualitative and not a physiological prediction; it does not show that location matters less than severity or length.
+
+\begin{table}[t]
+\centering
+\caption{Critical severity vs.\ lesion length ($j=8$), passive relay, linear lesion model.}
+\label{tab:sc}
+\begin{tabular}{@{}ccc@{}}
+\toprule
+$m$ & $s_c$ & bracket\\
+\midrule
+1 & 0.184 & [0.1836, 0.1846]\\
+2 & 0.097 & [0.0967, 0.0977]\\
+3 & 0.069 & [0.0684, 0.0693]\\
+4 & 0.055 & [0.0547, 0.0557]\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Location ($s=0.1$, $m=2$): SF at the entrance node and first failed node.}
+\label{tab:loc}
+\begin{tabular}{@{}ccc@{}}
+\toprule
+$j$ & SF$_j$ & first failed node\\
+\midrule
+3 & 0.96 & 3\\
+5 & 1.10 & 6\\
+8 & 1.19 & 10\\
+11 & 1.22 & none\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig4_length_location.png}
+\caption{Critical severity vs.\ lesion length, and location effect.}
+\label{fig:len}
+\end{figure}
+
+\emph{Diameter and resistances.} Table~\ref{tab:diam} repeats $s=0.1$, $m=2$ with the diameter (internode length $100d$, $I_p\propto d$) and with $r_m$ or $r_a$ scaled in the whole axon at fixed stimulus. Doubling $r_m$ lets the lesion pass, and halving $r_m$ or $r_a$ already prevents propagation in the healthy chain. The thicker axon blocks and the thinner one does not at the same $s$. Internode length already scales with $d$, so this is not a failure to scale geometry; it comes from \eqref{eq:lesion}: $\cbare\propto d$ while $\cmy$ is independent of $d$, so the same $s$ adds proportionally more capacitance per unit length in a thick axon, whereas the node length (1\um) is fixed. This is a property of the lesion model, not a general prediction. For conduction block it agrees with the observation that conduction through demyelination is favoured by small axons \cite{smith1994}; the preferential loss of small fibres in MS \cite{deluca2004} concerns degeneration, a different endpoint, and in \cite{sengupta2025} conduction velocity is most sensitive to diameter, with small axons slowing most.
+
+\begin{table}[t]
+\centering
+\caption{Diameter and resistance sweeps ($s=0.1$, $m=2$); span delay in \si{\micro\second}.}
+\label{tab:diam}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Case & healthy & with lesion & span\\
+\midrule
+$d=0.5\,\si{\micro\metre}$ & propagates & propagates & 84\\
+$d=1\,\si{\micro\metre}$ (base) & propagates & blocked at node 10 & --\\
+$d=2\,\si{\micro\metre}$ & propagates & blocked at node 9 & --\\
+$r_m\times0.5$ & fails at node 1 & blocked at node 1 & --\\
+$r_m\times2$ & propagates & propagates & 81\\
+$r_a\times0.5$ & fails at node 1 & blocked at node 1 & --\\
+$r_a\times2$ & propagates & blocked at node 9 & --\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Sensitivity to the Lesion Model}\label{sec:thin}
+Under uniform thinning of the sheath, the myelin acts as many lamellae in series, so its capacitance and resistance follow the Goldman--Albus forms with the thinned $g$-ratio: with $g_s=1/\big(1+(1-s)(1/g-1)\big)$ (sheath thickness reduced by the factor $1-s$) and $f=\ln(1/g_s)/\ln(1/g)$, the sheath contributes $f$ times its intact transverse resistance and $1/f$ times its intact capacitance, in series with the bare axolemma. This model has the same end points as \eqref{eq:lesion} ($s=0$ myelinated, $s=1$ bare), but $c_m$ rises only $1.7\times$ at $s=0.5$ instead of $11\times$. Table~\ref{tab:thin} compares the two.
+
+\begin{table}[t]
+\centering
+\caption{Lesion model: linear mixing \eqref{eq:lesion} vs.\ uniform sheath thinning ($m=2$, $j=8$, passive relay). $c_m^d/\cmy$ is the capacitance increase of the lesion.}
+\label{tab:thin}
+\begin{tabular}{@{}ccccccc@{}}
+\toprule
+ & \multicolumn{3}{c}{linear} & \multicolumn{3}{c}{thinning}\\
+$s$ & $c_m^d/\cmy$ & SF$_{10}$ & failed & $c_m^d/\cmy$ & SF$_{10}$ & failed\\
+\midrule
+0.1 & 3.1 & 0.99 & 10 & 1.08 & 1.46 & none\\
+0.3 & 7.3 & 0.32 & 8 & 1.31 & 1.38 & none\\
+0.5 & 11.5 & 0.24 & 8 & 1.72 & 1.24 & none\\
+0.7 & 15.8 & 0.18 & 8 & 2.59 & 1.00 & 10\\
+0.9 & 20.0 & 0.13 & 8 & 6.03 & 0.29 & 8\\
+0.99 & 21.9 & 0.04 & 8 & 17.3 & 0.05 & 8\\
+\midrule
+$m$ & \multicolumn{3}{c}{$s_c$ linear} & \multicolumn{3}{c}{$s_c$ thinning}\\
+\midrule
+1 & \multicolumn{3}{c}{0.184} & \multicolumn{3}{c}{0.825}\\
+2 & \multicolumn{3}{c}{0.097} & \multicolumn{3}{c}{0.696}\\
+3 & \multicolumn{3}{c}{0.069} & \multicolumn{3}{c}{0.611}\\
+4 & \multicolumn{3}{c}{0.055} & \multicolumn{3}{c}{0.553}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+With thinning, a lesion of two internodes conducts up to $s\approx0.7$ (sheath at 30\% of its thickness), and the critical severity rises by a factor of 4.5--10 (0.83, 0.70, 0.61, 0.55 for $m=1$--4). Its direction (falling with $m$) is unchanged. The block at $s\approx0.1$ in Table~\ref{tab:sev} is therefore a statement about a lesion with a fraction of \emph{bare} membrane, not about thin myelin: the passive model's sensitivity is set mostly by how fast the lesion capacitance grows, and with thinning it grows slowly until the sheath is almost gone, consistent with active models in which conduction continues to a few per cent of the normal thickness \cite{koles1972}.
+
+\subsection{Single-Hop Test of the Exit/Entrance Asymmetry}\label{sec:hop}
+Reference \cite{naud2019} argues that a demyelinated internode blocks mostly when the action potential leaves it (damage behind the firing node), and asks for detailed simulations to confirm it. In the full cable this is tested directly: a pulse is fired at node 8 and the peak at node 9 is measured with a one-internode lesion behind the source (internode 7), between source and receiver (internode 8), or beyond the receiver (internode 9) (Table~\ref{tab:hop}). A lesion behind the source and one beyond the receiver attenuate the hop identically, to three digits, at every severity; damage between the two nodes is always worst. The equality follows from reciprocity of the linear cable together with the near mirror symmetry of the chain about the hop (swapping source and receiver maps one placement onto the other); the 19-node chain is not exactly symmetric about the hop, so the equality is approximate, although the difference is below the printed digits. It holds for nodes that act as current sources, as in the passive relay; whether it survives with excitable nodes was not tested. The exit-specific asymmetry proposed in \cite{naud2019} therefore cannot arise from the passive cable itself: its lumped current-division prefactor treats the upstream and downstream loads differently, which the full cable does not. In our relay the failure at the exit node for $s=0.1$ comes from the cumulative drive of all upstream nodes, not from an asymmetry of one hop.
+
+\begin{table}[t]
+\centering
+\caption{Single hop 8$\to$9: peak at node 9 relative to the healthy hop (11.71\,mV) for a one-internode lesion at three positions.}
+\label{tab:hop}
+\begin{tabular}{@{}cccc@{}}
+\toprule
+$s$ & behind source & between & beyond receiver\\
+ & (internode 7) & (internode 8) & (internode 9)\\
+\midrule
+0.05 & 0.898 & 0.874 & 0.898\\
+0.1 & 0.817 & 0.772 & 0.817\\
+0.3 & 0.625 & 0.517 & 0.625\\
+0.5 & 0.528 & 0.384 & 0.528\\
+1 & 0.308 & 0.047 & 0.308\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Parameter Estimation}\label{sec:pinnres}
+The results (Table~\ref{tab:pinn}, Fig.~\ref{fig:pinn}) are mixed, and we report them as such. Started at the true values, the PINN stays there ($\lambda$, $\tau$ within 0.5\%, $r_m$, $r_a$, $c_m$ within 6\%). Started 10\% off, it does not converge to them: $r_a$ ends 13.5\% low for every $N_d$ (100--1600) and noise level (0--5\%), and $\tau$ is 1--7\% off, so more data does not help. The basin test shows what happens: the estimate of $r_a$ stays near its starting value and drifts slightly further from the truth (from $-9\%$ to $-13.5\%$ for a start at $1.1\times$; Fig.~\ref{fig:pinn}b). A plausible explanation, not tested directly, is that the network term $\mathcal N$ absorbs the amplitude of the field, so the data do not pull $a$ (and $D$) back. The training is also not fully converged: even started at the truth the field error is 5--8\%, above the 1\% noise, after 3000 Adam iterations without a second-order (L-BFGS) stage, so the negative result holds for this training budget. Injection-site samples (a quarter or half of $N_d$ at $x=0$, as from the stimulating electrode), a ten times larger PDE weight and larger parameter learning rates did not change this. The information is nevertheless in the data: a classical least-squares fit of the same samples with the FD solver as forward model (\texttt{fd\_fit.py}, trust-region, 6--8 FD solves, under 1\,s) recovers $r_m$, $r_a$, $c_m$ to 1.3\% from a start at $2\times$ or $0.5\times$ the truth, and with the stimulus amplitude unknown it recovers $\lambda$ and $\tau$ (0.2\%, 1.1\%) while $r_m$, $r_a$, $c_m$ individually are lost, exactly as the identifiability argument predicts. Because the samples were generated with the same FD solver, this fit is an idealised (``inverse crime) test: it shows identifiability, not robustness to model error. For this low-dimensional linear problem the PINN is therefore not the right estimator; its advantage would lie in problems where no cheap forward solver exists.
+
+\begin{table}[t]
+\centering
+\caption{Parameter estimation ($N_d=400$, noise 1\% unless stated): relative errors. PINN: 3000 Adam iterations; FD fit: least squares with the FD forward model. ``Start'' is the factor applied to $D$ and $a$ (and $1/k$).}
+\label{tab:pinn}
+\footnotesize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Case (errors in \%) & $r_m$ & $r_a$ & $c_m$ & $\lambda$ & $\tau$\\
+\midrule
+PINN, start at truth & $-5.9$ & $-5.0$ & $+5.8$ & $-0.5$ & $-0.4$\\
+PINN, start $1.1\times$ & $-1.5$ & $-13.5$ & $+6.3$ & $+6.7$ & $+4.8$\\
+PINN, $1.1\times$, $N_d{=}1600$ & $-0.6$ & $-13.5$ & $+6.3$ & $+7.2$ & $+5.7$\\
+PINN, start $2\times$ & $+4.8$ & $-52.3$ & $+9.3$ & $+48$ & $+14.5$\\
+PINN, $1.1\times$, $I$ unknown & $+1.2$ & $-13.0$ & $+5.5$ & $+7.8$ & $+6.8$\\
+\midrule
+FD fit, start $2\times$ & $-0.9$ & $-1.3$ & $-0.2$ & $+0.2$ & $-1.1$\\
+FD fit, start $0.5\times$ & $-0.9$ & $-1.3$ & $-0.2$ & $+0.2$ & $-1.1$\\
+FD fit, $N_d{=}1600$, 5\% noise & $+2.4$ & $+2.6$ & $-0.4$ & $-0.1$ & $+2.0$\\
+FD fit, $I$ unknown & $-93$ & $-93$ & $+1351$ & $+0.2$ & $-1.1$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.8\textwidth]{figures/fig5_pinn.png}
+\caption{PINN. (a) Started 10\% off the truth: error in $\tau$ and $r_a$ vs.\ $N_d$ and noise; the $r_a$ error does not depend on the data. (b) Basin of attraction: final estimate vs.\ starting factor; $r_a$ follows its starting value (dotted).}
+\label{fig:pinn}
+\end{figure*}
+
+\subsection{Active Nodes}\label{sec:fhres}
+\emph{Membrane check.} A space-clamped FH node reproduces the values printed in \cite{fh1964} (Table~\ref{tab:fh}), including both sensitivity tests: peaks within 0.9\,mV (0.8\%) and maximum rates of rise within 1.3\%.
+
+\begin{table}[t]
+\centering
+\caption{Space-clamped FH membrane action potential: this implementation vs.\ \cite{fh1964}.}
+\label{tab:fh}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Case & \multicolumn{2}{c}{peak (mV)} & \multicolumn{2}{c}{max $dV/dt$ (V/s)}\\
+ & here & \cite{fh1964} & here & \cite{fh1964}\\
+\midrule
+standard & 115.1 & 114.6 & 1928 & 1904\\
+$C_m$ doubled & 114.6 & 113.9 & 1491 & 1483\\
+$\bar P_{\mathrm{Na}}$ halved & 107.5 & 106.6 & 1276 & 1264\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\emph{Healthy propagation.} Real action potentials (peak 111\,mV) travel along the chain at $\mathrm{CV}=2.69$\,m/s; halving $h$ and $\Delta t$ (1, 0.5, 0.25\,\si{\micro\metre}/\si{\micro\second}) changes $t_{10}$ as 419.4, 417.0, 415.7\us\ and CV as 2.67, 2.68, 2.69\,m/s. The velocity is of the same order as the passive proxy (3.49\,m/s), so the relay captures the timescale, but not the safety margin.
+
+\emph{Lesion.} With active nodes the lesion of two internodes slows conduction strongly before it blocks (Table~\ref{tab:act}): with \eqref{eq:lesion} the span delay grows from 75 to $385\us$ (a factor of 5) at $s=0.95$, and failure appears only at $s=0.99$ (inside the lesion, node 9) and at $s=1$ (entrance node 8). The critical severity still falls monotonically with lesion length, but at a far higher level (Table~\ref{tab:act}, Fig.~\ref{fig:active}): $0.995$, $0.985$, $0.970$ and $0.940$ for $m=1$--4 (linear model), against $0.18$--$0.055$ for the passive relay. With the thinning model the active $s_c$ is 0.995--0.978. Thus (i) the direction of the passive results (slowing before block, $s_c$ falling with length) survives with real action potentials; (ii) their magnitude does not: an FH node delivers far more charge than the 157\,pA pulse, so the passive relay with $\thr=20$\,mV greatly underestimates the safety margin, and its $s_c$ values should be read as relative, not absolute; and (iii) just past the block threshold the impulse fails at the first node downstream of a demyelinated internode (node 9; for a one-internode lesion at $s=0.997$ this is the exit node), and only a fully bare lesion stops it at the entrance node. This is failure by current loss at the first under-supplied node, as in the Frankenhaeuser--Huxley model of \cite{ye2025}, not an exit-specific impedance mismatch (cf.\ Table~\ref{tab:hop}). The active results agree with active models in which conduction persists until the myelin is almost gone \cite{koles1972,ye2025}.
+
+\begin{table}[t]
+\centering
+\caption{FH nodes: span delay (nodes 8--10, \si{\micro\second}) for $m=2$, and critical severity vs.\ lesion length (bisection, width $1/512$), both lesion models; passive relay for comparison.}
+\label{tab:act}
+\begin{tabular}{@{}ccccc@{}}
+\toprule
+$s$ & 0 & 0.5 & 0.9 & 0.95\\
+\midrule
+span, linear & 75.1 & 210.7 & 331.9 & 384.5\\
+span, thinning & 75.1 & 87.2 & 159.3 & 223.3\\
+\midrule
+$m$ & 1 & 2 & 3 & 4\\
+\midrule
+$s_c$ active, linear & 0.995 & 0.985 & 0.970 & 0.940\\
+$s_c$ active, thinning & 0.995 & 0.989 & 0.983 & 0.978\\
+$s_c$ passive, linear & 0.184 & 0.097 & 0.069 & 0.055\\
+$s_c$ passive, thinning & 0.825 & 0.696 & 0.611 & 0.553\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig6_active.png}
+\caption{Active FH nodes. (a) Action potentials along the healthy chain. (b) Firing times with and without a lesion ($s=0.1$, $m=2$; shaded: lesion). (c) Critical severity vs.\ lesion length: active vs.\ passive, both lesion models.}
+\label{fig:active}
+\end{figure*}
+
+\section{Discussion: Hypotheses and Literature}\label{sec:disc}
+Table~\ref{tab:hyp} compares the five hypotheses of Section~\ref{sec:hyp} with the model results and the literature.
+
+\begin{table*}[t]
+\centering
+\caption{Hypotheses: model result and comparison with the literature.}
+\label{tab:hyp}
+\begin{tabular}{@{}p{0.2\textwidth}p{0.33\textwidth}p{0.4\textwidth}@{}}
+\toprule
+Hypothesis & Model result & Literature\\
+\midrule
+H1: demyelination lowers $r_m$ and raises $c_m$ & Assumed in \eqref{eq:lesion}; block at $s\approx0.1$ with linear mixing, far later with thinning (Table~\ref{tab:thin}) & Direction supported \cite{rasminsky1972,naud2019corr}; magnitude depends on what $s$ means: \eqref{eq:lesion} is patchy bare membrane, not thinning. Active models conduct down to 2.7\% of normal myelin \cite{koles1972}.\\
+H2: conduction slows before it blocks; first failure distal to the lesion & Partly. Slowing before block: yes, but only $+47\%$ in the passive relay and $5\times$ with FH nodes. Distal failure: only just past the block threshold (node 10 at $s=0.1$); for $s\ge0.3$ the passive failure moves to the entrance; with FH nodes it is at the first node downstream of a demyelinated internode & Slowing before block supported \cite{rasminsky1972,koles1972}, with far larger slowing in real fibres. A step increase in load slows and may stop an impulse at the lesion entrance \cite{goldstein1974}; \cite{naud2019} argues for the exit; \cite{ye2025} finds failure at the node after a single thinned internode. No exit-specific single-hop asymmetry in the full cable (Table~\ref{tab:hop}).\\
+H3: critical severity falls with lesion length & Yes, passive (Table~\ref{tab:sc}) and with FH nodes (Table~\ref{tab:act}), at much higher $s$ & Expected for inexcitable lesions; \cite{naud2019} finds transmission largely insensitive to lesion size in its pairwise model; excitable demyelinated membrane can conduct across long lesions \cite{bostock1978,felts1997}.\\
+H4: SF and delay are more sensitive to mild loss than $\leff$ & Yes (Table~\ref{tab:sev}) & Not tested directly; \cite{sengupta2025} finds $\leff$ and CV co-vary; timing markers proposed for mild demyelination \cite{naud2019}; velocity most sensitive to myelin capacitance \cite{moore1978}; VEP latency is used as a remyelination trial endpoint \cite{mcmurran2024}. Depends on the definitions and on H1.\\
+H5: thicker axons are more vulnerable & Model-dependent: yes at fixed node length with \eqref{eq:lesion} (Table~\ref{tab:diam}) & Mixed, by endpoint. Block: conduction through demyelination is favoured by small axons \cite{smith1994} (agrees). Slowing: small axons slow most in \cite{sengupta2025} (against). Degeneration, a different endpoint: small fibres are lost preferentially \cite{deluca2004,munozgonzalez2025}. Reported as a property of the lesion model.\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Limitations}\label{sec:lim}
+Apart from Section~\ref{sec:fhres} the model is passive except for the node threshold, so CV and delay are proxies and the absolute values (3.5\,m/s for a 1\um\ axon) are not those of an active model; only the direction of the trends is compared with \cite{sengupta2025,naud2019,shneider2016}. The results depend on the stimulus amplitude, which was taken from \cite{schmidt2019} and not calibrated, on the borrowed threshold of 20\,mV, and strongly on the lesion model (Section~\ref{sec:thin}). Recent models represent partial loss by thinning of the sheath in series with the axolemma \cite{ye2025,jamann2025,sengupta2025}, so \eqref{eq:lesion} is best read as a patchy lesion in which a fraction $s$ of the internodal membrane is bare; our thinning model ($c_m\times1.7$ at $s=0.5$) is close to the $\times1.9$ implied by halving the lamellae in \cite{jamann2025}. The absolute passive $s_c$ also depends on the bare-axolemma endpoints of the lesion: with the ratios implied by the parameters of \cite{jamann2025} ($c_m\times17$, $r_m\times1/68$ instead of our $\times22$, $\times1/313$; nodes unchanged), $s_c$ rises to 0.24, 0.13, 0.091 and 0.071 for $m=1$--4 with linear mixing, while with thinning it is almost unchanged (0.83--0.56); the trend with length is the same. The lesion is inexcitable, whereas demyelinated axolemma can acquire sodium channels and conduct continuously \cite{bostock1978} (so the inexcitable lesion favours block; paranodal sodium channels largely rescue conduction in \cite{sengupta2025}), and the balance of sodium to leak conductance also governs failure \cite{coggan2010}. The safety factor is a passive peak-voltage proxy, not the current ratio usually quoted for active fibres. Exposed juxtaparanodal potassium channels, which work the other way and favour block, and the strong temperature dependence of conduction in demyelinated fibres are not modelled. The passive constants are frog values, and the PINN was tested only on the healthy uniform cable, not on estimating the lesion. The location result is largely a finite-chain effect. The active extension uses frog-node kinetics at an assumed 20\,$^\circ$C, a larger initiating stimulus (500\,pA) than the passive relay, and passive internodes, so it is a qualitative check, not a model of mammalian central axons.
+
+\section{Conclusion}\label{sec:concl}
+A passive piecewise cable model of a demyelinated lesion was solved analytically and numerically, and the finite-difference solution was verified against closed-form solutions (second-order convergence), an Octave re-implementation of the same scheme (identical to all digits, a check of the code), and an independent rebuild in NEURON~9.0.2 (same firing pattern, firing times within $2.8\us$). In the threshold relay, mild myelin loss slows conduction before blocking it, the critical severity falls as the lesion gets longer, and the safety factor and delay respond to mild loss long before the effective length constant does. Three results qualify these findings. First, the magnitude of the passive critical severity is set by the lesion model and by the thin safety margin of the healthy relay: linear mixing of bare and myelinated membrane blocks at $s\approx0.1$, uniform thinning only at $s\approx0.55$--0.8. Second, with current-source nodes a full passive cable shows no exit-specific asymmetry in a single hop, so the asymmetry argued in \cite{naud2019} cannot come from the passive cable alone. Third, with Frankenhaeuser--Huxley nodes the trends survive (slowing before block, $s_c$ falling with length, now with a fivefold slowing) but block requires an almost bare lesion ($s_c\ge0.94$), so the passive relay with a 20\,mV threshold underestimates the safety margin of real nodes. Finally, the parameters are identifiable from sparse noisy voltage samples when the stimulus is known (and only $\lambda$, $\tau$ when it is not), as a least-squares fit with the FD solver shows; a hard-constrained PINN solves the forward problem but, in our implementation, does not move its parameter estimates away from a poor starting guess, a form of the parameter compensation reported for inverse PINNs \cite{almanstotter2025}, whereas fitting through the numerical solver is the route taken by differentiable simulators \cite{deistler2025}. The model is a tool for isolating the passive contribution to conduction slowing and block; it is not validated against clinical data.
+
+\section*{Code and Data Availability}
+{\raggedright All results are reproduced by \texttt{results\_notebook.ipynb} (Python~3.13) with the shared model in \texttt{myelinex\_core.py}; \texttt{cable\_fd\_check.m} (Octave~9.2), \texttt{neuron\_check.py} (NEURON~9.0.2), \texttt{pinn.py} (PyTorch), \texttt{fd\_fit.py}, \texttt{active\_nodes.py} and \texttt{jamann\_sc.py} produce the cross-checks, extensions and sensitivity runs.\par}
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}
